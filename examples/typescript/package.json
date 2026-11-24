@@ -1,0 +1,7 @@
+{
+  "name": "anongto-examples",
+  "private": true,
+  "type": "module",
+  "dependencies": { "anongto": "file:../../typescript" },
+  "devDependencies": { "tsx": "^4.20.0", "@types/node": "^22.0.0" }
+}

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "anongto"
+version = "0.1.0"
+description = "Python client for the AnonGTO Solver API: GTO poker strategies from preflop to river."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "AnonGTO" }]
+keywords = ["poker", "gto", "solver", "nlhe", "api", "anongto"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+  "Intended Audience :: Developers",
+  "Topic :: Games/Entertainment",
+]
+dependencies = ["httpx>=0.23,<1"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "respx>=0.20"]
+
+[project.urls]
+Homepage = "https://anongto.com/api/"
+Documentation = "https://anongto.com/api/docs/"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/anongto"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/anongto", "tests", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
