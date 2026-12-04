@@ -4,14 +4,20 @@
   "description": "MCP server for the AnonGTO Solver API: let Claude and other MCP clients solve poker spots (GTO strategies and EVs).",
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "poker",
+    "poker-solver",
     "gto",
+    "gto-solver",
     "solver",
+    "nlhe",
     "anongto",
-    "claude"
+    "claude",
+    "cursor",
+    "ai-agent"
   ],
-  "homepage": "https://anongto.com/api/",
+  "homepage": "https://developers.anongto.com/",
   "license": "MIT",
   "type": "module",
   "engines": {

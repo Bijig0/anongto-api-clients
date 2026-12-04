@@ -1,6 +1,6 @@
 # AnonGTO API clients
 
-Client libraries and an MCP server for the [AnonGTO Solver API](https://anongto.com/api/). The API returns heads-up NLHE strategies and EVs from preflop to river, in under a second. Docs: https://anongto.com/api/docs/ (Markdown: https://anongto.com/api/docs.md). OpenAPI: https://anongto.com/api/openapi.json.
+Client libraries and an MCP server for the [AnonGTO Solver API](https://developers.anongto.com/). The API returns NLHE GTO strategies and EVs from preflop to river, in under a second. Docs: https://developers.anongto.com/docs/ (Markdown: https://developers.anongto.com/docs.md, LLMs: https://developers.anongto.com/llms-full.txt). OpenAPI: https://developers.anongto.com/openapi.json.
 
 | Folder | Package | What |
 |---|---|---|

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "AnonGTO" }]
-keywords = ["poker", "gto", "solver", "nlhe", "api", "anongto"]
+keywords = ["poker", "poker-solver", "poker-api", "gto", "gto-solver", "solver", "nlhe", "no-limit-holdem", "api", "sdk", "anongto"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
@@ -25,8 +25,9 @@ dependencies = ["httpx>=0.23,<1"]
 test = ["pytest>=7", "respx>=0.20"]
 
 [project.urls]
-Homepage = "https://anongto.com/api/"
-Documentation = "https://anongto.com/api/docs/"
+Homepage = "https://developers.anongto.com/"
+Documentation = "https://developers.anongto.com/docs/"
+OpenAPI = "https://developers.anongto.com/openapi.json"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/anongto"]
