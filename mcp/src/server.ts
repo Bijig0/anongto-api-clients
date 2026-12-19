@@ -1,58 +1,92 @@
 /**
- * The AnonGTO MCP server: the Solver API's tools for Claude and other MCP clients. createServer() builds it around an
- * AnonGTO client (tests pass one with a mocked fetch); index.ts connects it to stdio.
+ * AnonGTO MCP server v0.2.0 — strict table-only /v1 Solver API contract.
+ * Compatible with Claude Desktop, Claude Code, Cursor, and any stdio MCP client.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { AnonGTO, AnonGTOError, RateLimitError, type CustomSolveRequest, type SolveRequest, type SolveResponse } from 'anongto';
 import { z } from 'zod';
-import { accountSummary, batchSummary, chartsSummary, resultLine, solveSummary } from './format.js';
 
 export const SERVER_NAME = 'anongto';
-export const SERVER_VERSION = '0.1.0';
-export const DEFAULT_CHART = '6m-nl500-o2_5-d100';
+export const SERVER_VERSION = '0.2.0';
+export const DEFAULT_BASE_URL = 'https://api.anongto.com';
 
-// ---- shared argument descriptions ------------------------------------------------------------------------------------
-const CARDS =
-  'Cards are rank + suit, ranks 2-9 T J Q K A, suits c d h s: "Jh9s4d" (flop), "Jh9s4d2c" (turn), "Jh9s4d2c7h" (river).';
-const ACTIONS =
-  'Actions: "check", "call", "fold", "allin", "bet 3.25" (a bet of 3.25 big blinds), "raise 11" (a raise TO 11 bb in total on this street). ' +
-  'Amounts are always in big blinds, not percentages.';
-const RANGE =
-  'Range text, comma-separated, each item optionally weighted 0-1 with ":w"; later items override earlier ones. ' +
-  'Examples: "AA, KK", "AKs" (suited), "AKo" (offsuit), "AK" (both), "22+" (every pair 22 and up), "ATs+" (ATs-AKs), ' +
-  '"77-99", "K9o-KQo" (spans), "AhKh" (one combo), "AQs:0.5" (half weight). A full range: "22+, A2s+, K9s+, QTs+, JTs, ATo+, KQo".';
-const detail = z
-  .enum(['summary', 'classes', 'combos'])
-  .default('summary')
-  .describe(
-    '"summary" (default): the actions with frequency and EV only, small. "classes": also every hand class (AKs, 77, ...) with its strategy, large (~30-60 KB). "combos": every combo, very large. Prefer "summary", or "classes" with focus_hands.',
-  );
-const focusHands = z
-  .array(z.string())
-  .max(30)
-  .optional()
-  .describe(
-    'Hands to report on, e.g. ["AKs", "QJs", "77"] (or combos like "AhKh" with detail "combos"). When given, the answer is fetched with per-hand detail, the summary lists each hand\'s strategy, and the JSON keeps only these hands.',
-  );
-const actionList = (what: string) => z.array(z.string()).max(12).optional().describe(`${what} ${ACTIONS}`);
+const CARD_RE = /^[2-9TJQKA][cdhs]$/;
+const Card = z.string().regex(CARD_RE, 'Card must be rank (2-9TJQKA) + suit (cdhs), e.g. "Ah"');
+const Seat = z.enum(['UTG', 'UTG1', 'UTG2', 'LJ', 'MP', 'HJ', 'CO', 'BTN', 'SB', 'BB', 'STR']);
+const CustomSeat = z.string().regex(/^[A-Za-z0-9+]{1,8}$/);
 
-// ---- results -----------------------------------------------------------------------------------------------------------
-const ok = (summary: string, data: unknown): CallToolResult => ({
+const PreflopAction = z.object({
+  seat: Seat.describe('Acting seat in preflop order (every fold must be listed explicitly).'),
+  type: z.enum(['fold', 'check', 'call', 'raise', 'all_in']),
+  to_bb: z.number().positive().optional().describe('Required for "raise" (street total in bb); omitted otherwise.'),
+});
+
+const PostflopAction = z.object({
+  type: z.enum(['fold', 'check', 'call', 'bet', 'raise', 'all_in']),
+  to_bb: z.number().positive().optional().describe('Required for "bet" and "raise" (street total in bb); omitted otherwise.'),
+});
+
+const Rake = z
+  .object({
+    pct: z.number().min(0).max(10),
+    cap_bb: z.number().min(0).nullable().optional(),
+  })
+  .nullable()
+  .optional();
+
+const Sizing = z
+  .union([
+    z.literal('auto_simplified'),
+    z.literal('auto_mixed'),
+    z.object({
+      bet: z.array(z.union([z.object({ pct: z.number().positive() }), z.object({ bb: z.number().positive() })])).min(1).max(3),
+      raise: z.array(z.object({ pct: z.number().int().positive() })).min(1).max(2).optional(),
+    }),
+  ])
+  .optional();
+
+const normRake = (r?: { pct: number; cap_bb?: number | null } | null) => (r ? { pct: r.pct, cap_bb: r.cap_bb ?? null } : null);
+const cleanPreflop = (a: Array<z.infer<typeof PreflopAction>>) => a.map((x) => (x.type === 'raise' ? { seat: x.seat, type: x.type, to_bb: x.to_bb } : { seat: x.seat, type: x.type }));
+const cleanPostflop = (a: Array<z.infer<typeof PostflopAction>>) => a.map((x) => (x.type === 'bet' || x.type === 'raise' ? { type: x.type, to_bb: x.to_bb } : { type: x.type }));
+
+export interface CreateServerOptions {
+  apiKey?: string;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+class ApiError extends Error {
+  status: number;
+  code: string;
+  path?: string;
+  constructor(status: number, code: string, message: string, path?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.path = path;
+  }
+}
+
+const ok = (summary: string, data: Record<string, unknown>): CallToolResult => ({
   content: [
     { type: 'text', text: summary },
     { type: 'text', text: JSON.stringify(data) },
   ],
+  structuredContent: data,
 });
+
 function fail(e: unknown): CallToolResult {
-  let text: string;
-  if (e instanceof RateLimitError && e.quotaExceeded) text = `quota_exceeded: ${e.message}. The key's daily quota is used; it resets at 00:00 UTC. Do not retry today.`;
-  else if (e instanceof AnonGTOError) {
-    text = e.code ? `${e.code}${e.status ? ` (HTTP ${e.status})` : ''}: ${e.message}` : e.message;
-    if (e.code === 'missing_api_key' || e.code === 'unauthorized') text += '\nSet ANONGTO_API_KEY (an agto_… key from https://anongto.com/api/) in this MCP server\'s environment.';
-  } else text = `error: ${(e as Error)?.message ?? String(e)}`;
-  return { isError: true, content: [{ type: 'text', text }] };
+  if (e instanceof ApiError) {
+    const p = e.path ? ` at ${e.path}` : '';
+    let msg = `${e.code} (HTTP ${e.status}${p}): ${e.message}`;
+    if (e.status === 401 || e.code === 'missing_api_key') {
+      msg += '\nSet ANONGTO_API_KEY (an agto_... key from https://anongto.com/api/) in this MCP server environment.';
+    }
+    return { isError: true, content: [{ type: 'text', text: msg }] };
+  }
+  return { isError: true, content: [{ type: 'text', text: `error: ${e instanceof Error ? e.message : String(e)}` }] };
 }
+
 async function run(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
     return await fn();
@@ -61,219 +95,244 @@ async function run(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   }
 }
 
-/** keep only the asked-for hands in the JSON (the answers with every class are large) */
-function focus(a: SolveResponse, hands?: string[]): SolveResponse {
-  if (!hands?.length || !a.hands) return a;
-  return { ...a, hands: Object.fromEntries(hands.filter((h) => a.hands![h]).map((h) => [h, a.hands![h]!])) };
-}
-const detailFor = (d: 'summary' | 'classes' | 'combos', hands?: string[]) => (hands?.length && d === 'summary' ? 'classes' : d);
-
-export interface CreateServerOptions {
-  client?: AnonGTO;
+function summarizeSolve(ans: Record<string, unknown>): string {
+  const street = String(ans.street ?? 'unknown');
+  const board = Array.isArray(ans.board) && ans.board.length ? ` ${ans.board.join(' ')}` : '';
+  const toAct = String(ans.to_act ?? 'unknown');
+  const pot = ans.pot_bb ?? 0;
+  const toCall = ans.to_call_bb ?? 0;
+  const lines = [`${street.toUpperCase()}${board} · ${toAct} to act · pot ${pot} bb · to call ${toCall} bb`];
+  const actions = (ans.actions as Array<{ label: string; frequency: number; ev_bb?: number | null }>) ?? [];
+  for (const a of actions) {
+    const ev = typeof a.ev_bb === 'number' ? ` · EV ${Math.round(a.ev_bb * 100) / 100} bb` : '';
+    lines.push(`  ${a.label}: ${(a.frequency * 100).toFixed(1)}%${ev}`);
+  }
+  const hc = ans.hole_cards as { combo?: string; in_range?: boolean; actions?: Array<{ label: string; frequency: number; ev_bb?: number | null }> } | undefined;
+  if (hc?.combo) {
+    if (hc.in_range === false || !hc.actions?.length) {
+      lines.push(`Hero ${hc.combo}: not in range`);
+    } else {
+      lines.push(
+        `Hero ${hc.combo}: ` +
+          hc.actions.map((a) => `${a.label} ${(a.frequency * 100).toFixed(1)}%${typeof a.ev_bb === 'number' ? ` (EV ${a.ev_bb} bb)` : ''}`).join(' | '),
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 export function createServer(opts: CreateServerOptions = {}): McpServer {
-  const client = opts.client ?? new AnonGTO();
+  const baseUrl = (opts.baseUrl ?? process.env.ANONGTO_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const getKey = () => (opts.apiKey ?? process.env.ANONGTO_API_KEY ?? '').trim();
+
+  async function req(method: 'GET' | 'POST', path: string, body?: unknown, needAuth = true): Promise<Record<string, unknown>> {
+    const headers: Record<string, string> = { accept: 'application/json', 'user-agent': `anongto-mcp/${SERVER_VERSION}` };
+    if (needAuth) {
+      const k = getKey();
+      if (!k) throw new ApiError(401, 'missing_api_key', 'ANONGTO_API_KEY is not set');
+      headers.authorization = `Bearer ${k}`;
+    }
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const r = await fetchFn(`${baseUrl}${path}`, {
+      method,
+      headers,
+      signal: AbortSignal.timeout(30_000),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await r.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!r.ok) {
+      const e = (typeof parsed.error === 'object' && parsed.error !== null ? parsed.error : parsed) as { code?: string; message?: string; path?: string };
+      throw new ApiError(r.status, e.code ?? `http_${r.status}`, e.message ?? text.slice(0, 240), e.path);
+    }
+    return parsed;
+  }
+
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        'AnonGTO solves heads-up No-Limit Hold\'em spots: the GTO strategy (action frequencies) and EV of the player to act. ' +
-        'Use solve_chart_spot for standard 6-max cash game lines (both ranges come from our preflop charts); use solve_spot for any postflop spot with your own ranges, pot and stack. ' +
-        'All amounts are in big blinds. Each solve uses one request of the key\'s daily quota. For study and analysis, not for use during play.',
+        'AnonGTO strict v1 Solver API MCP. Solves NLH preflop (2-9 seats, antes, straddles, unequal stacks), HU postflop (flop/turn/river), and 3-way flop. ' +
+        'All amounts are in big blinds. Never report self-leaf convergence as true exact-game exploitability. Study only.',
     },
   );
 
   server.registerTool(
-    'solve_spot',
+    'solve_hand',
     {
-      title: 'Solve a postflop spot (custom ranges)',
-      description:
-        'Solve one postflop decision with your own ranges: returns the GTO strategy (each action\'s frequency and EV in bb) for the player to act, out of position (oop) or in position (ip). ' +
-        'Give the board (3, 4 or 5 cards: the street is read from it), the pot and effective stack at the START of this street, both ranges, and this street\'s actions so far in `line` (out of position acts first). ' +
-        'An empty line asks for OOP\'s first decision; ["check"] asks for IP after a check; ["check", "bet 4.5"] asks for OOP facing a 4.5 bb bet. ' +
-        `Flop and turn are solved by neural networks, rivers exactly; ~0.05-0.5 s. ${CARDS}`,
+      title: 'Solve NLH Hand (Strict Table-Only v1)',
+      description: 'Solve a No-Limit Hold\'em decision from the deal using strict table-only notation (every preflop fold listed explicitly).',
       inputSchema: {
-        board: z.string().describe(`3-5 distinct cards, e.g. "Jh9s4d". ${CARDS}`),
-        pot_bb: z.number().positive().describe('The pot at the start of this street, in big blinds (e.g. 5.5 after a 2.5 bb open called by the BB, with the SB folded).'),
-        stack_bb: z.number().positive().describe('The effective stack at the start of this street, in big blinds (e.g. 97.5).'),
-        oop_range: z.string().describe(`The out-of-position player's range (e.g. the BB). ${RANGE}`),
-        ip_range: z.string().describe(`The in-position player's range (e.g. the BTN). ${RANGE}`),
-        bet_sizes: z
-          .array(z.union([z.string(), z.number()]))
-          .min(1)
-          .max(3)
-          .optional()
-          .describe('1-3 bet sizes offered to both players: "33%" of the pot, or a number of big blinds. Default ["50%"]. All-in is always offered.'),
-        raise_sizes: z.array(z.string()).max(2).optional().describe('Up to 2 raise sizes as % of the pot, e.g. ["60%"] (the default).'),
-        line: actionList('This street\'s actions so far, out of position first. Default [] (OOP\'s first decision).'),
-        detail,
-        focus_hands: focusHands,
-        rake: z
-          .object({ pct: z.number().min(0).max(10).describe('Rake in % of the pot, e.g. 5'), cap_bb: z.number().min(0).optional().describe('Rake cap in bb, e.g. 4') })
-          .optional()
-          .describe('Optional rake. None by default.'),
+        seats: z.number().int().min(2).max(9).default(6),
+        stack_bb: z.number().positive().default(100),
+        stacks_bb: z.record(Seat, z.number().positive()).optional(),
+        rake: Rake,
+        ante_bb: z.number().min(0).optional(),
+        straddle: z.boolean().optional(),
+        preflop: z.array(PreflopAction).max(30).default([]),
+        flop: z.object({ cards: z.tuple([Card, Card, Card]), actions: z.array(PostflopAction).max(12).default([]) }).optional(),
+        turn: z.object({ card: Card, actions: z.array(PostflopAction).max(12).default([]) }).optional(),
+        river: z.object({ card: Card, actions: z.array(PostflopAction).max(12).default([]) }).optional(),
+        hole_cards: z.tuple([Card, Card]).optional(),
+        include_hand_classes: z.boolean().default(false),
+        sizing: Sizing,
       },
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     (a) =>
       run(async () => {
-        const body: CustomSolveRequest = {
+        const body: Record<string, unknown> = {
+          table: {
+            seats: a.seats,
+            stack_bb: a.stack_bb,
+            rake: normRake(a.rake),
+            ...(a.stacks_bb && Object.keys(a.stacks_bb).length ? { stacks_bb: a.stacks_bb } : {}),
+            ...(a.ante_bb !== undefined ? { ante_bb: a.ante_bb } : {}),
+            ...(a.straddle !== undefined ? { straddle: a.straddle } : {}),
+          },
+          streets: {
+            preflop: cleanPreflop(a.preflop),
+            ...(a.flop ? { flop: { cards: a.flop.cards, actions: cleanPostflop(a.flop.actions) } } : {}),
+            ...(a.turn ? { turn: { card: a.turn.card, actions: cleanPostflop(a.turn.actions) } } : {}),
+            ...(a.river ? { river: { card: a.river.card, actions: cleanPostflop(a.river.actions) } } : {}),
+          },
+          include: {
+            hand_classes: a.include_hand_classes,
+            ...(a.hole_cards ? { hole_cards: a.hole_cards } : {}),
+          },
+          ...(a.sizing ? { sizing: a.sizing } : {}),
+        };
+        const ans = await req('POST', '/v1/solve', body);
+        return ok(summarizeSolve(ans), ans);
+      }),
+  );
+
+  server.registerTool(
+    'solve_ranges',
+    {
+      title: 'Solve Postflop Spot (Custom Ranges, 2-3 Players)',
+      description: 'Solve a postflop spot (flop, turn, river) with explicit custom ranges for 2 or 3 players.',
+      inputSchema: {
+        board: z.array(Card).min(3).max(5),
+        pot_bb: z.number().positive(),
+        players: z
+          .array(z.object({ seat: CustomSeat, stack_bb: z.number().positive(), range_text: z.string().min(1) }))
+          .min(2)
+          .max(3),
+        actions: z.array(PostflopAction).max(12).default([]),
+        sizing: Sizing,
+        rake: Rake,
+        hole_cards: z.tuple([Card, Card]).optional(),
+        include_hand_classes: z.boolean().default(false),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    (a) =>
+      run(async () => {
+        const body: Record<string, unknown> = {
           board: a.board,
           pot_bb: a.pot_bb,
-          stack_bb: a.stack_bb,
-          ranges: { oop: a.oop_range, ip: a.ip_range },
-          detail: detailFor(a.detail, a.focus_hands),
-          ...(a.bet_sizes ? { bet_sizes: a.bet_sizes } : {}),
-          ...(a.raise_sizes ? { raise_sizes: a.raise_sizes } : {}),
-          ...(a.line ? { line: a.line } : {}),
-          ...(a.rake ? { rake: a.rake } : {}),
+          players: a.players.map((p) => ({ seat: p.seat, stack_bb: p.stack_bb, range: { text: p.range_text } })),
+          actions: cleanPostflop(a.actions),
+          include: {
+            hand_classes: a.include_hand_classes,
+            ...(a.hole_cards ? { hole_cards: a.hole_cards } : {}),
+          },
+          ...(a.sizing ? { sizing: a.sizing } : {}),
+          ...(a.rake !== undefined ? { rake: normRake(a.rake) } : {}),
         };
-        const ans = await client.solve(body);
-        return ok(solveSummary(ans, client.lastQuota, a.focus_hands), focus(ans, a.focus_hands));
+        const ans = await req('POST', '/v1/solve', body);
+        return ok(summarizeSolve(ans), ans);
       }),
   );
 
   server.registerTool(
-    'solve_chart_spot',
+    'get_solve_trace',
     {
-      title: 'Solve a spot from our preflop charts (chart mode)',
-      description:
-        'Answer one decision in a standard cash-game line: both players\' ranges come from one of our preflop charts (list_charts), so you only name the actions. ' +
-        'Works preflop (from the chart, with each hand\'s EV), on the flop (stored solves; no EVs on the flop), turn (neural network) and river (exact). ' +
-        'Preflop actions name the seat: ["BTN raise 2.5", "BB call"]; naming a seat folds every seat before it, so ["BTN raise 2.5", "BB call"] is UTG/HJ/CO/SB folding. [] asks for the first decision (UTG). ' +
-        'With a board, preflop must end in a call, and each street before the board\'s last must be closed (end in a call or check-check). Postflop actions list out of position first. ' +
-        `Postflop is heads-up and only on preflop lines with stored flops (list_charts shows them); others fail with flop_not_stored. ${CARDS}`,
-      inputSchema: {
-        chart: z.string().default(DEFAULT_CHART).describe(`A chart id from list_charts. Default "${DEFAULT_CHART}" (6-max, NL500 rake, 2.5x opens, 100 bb deep).`),
-        preflop: z
-          .array(z.string())
-          .max(24)
-          .default([])
-          .describe('Preflop actions so far, each led by the seat (UTG, HJ, CO, BTN, SB, BB in 6-max): e.g. ["BTN raise 2.5", "BB raise 11", "BTN call"]. Raise sizes are read as the chart\'s nearest.'),
-        board: z.string().optional().describe(`Leave out for a preflop decision; 3-5 cards for a postflop one. ${CARDS}`),
-        flop: actionList('The flop\'s actions so far (out of position first), e.g. ["check", "bet 1.28", "call"].'),
-        turn: actionList('The turn\'s actions so far.'),
-        river: actionList('The river\'s actions so far.'),
-        detail,
-        focus_hands: focusHands,
-      },
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      title: 'Get Solve Trace (Free, 24h TTL)',
+      description: 'Retrieve the full decision trace for a previous solve_id.',
+      inputSchema: { solve_id: z.string().min(3) },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    (a) => run(async () => ok(`Trace for ${a.solve_id.trim()}`, await req('GET', `/v1/solves/${encodeURIComponent(a.solve_id.trim())}/trace`))),
+  );
+
+  server.registerTool(
+    'inspect_node',
+    {
+      title: 'Inspect Trace Node (Free, 24h TTL)',
+      description: 'Retrieve hand_classes and player_ranges at one trace node index.',
+      inputSchema: { solve_id: z.string().min(3), node_index: z.number().int().min(0) },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     (a) =>
-      run(async () => {
-        const body: SolveRequest = {
-          chart: a.chart,
-          preflop: a.preflop,
-          detail: detailFor(a.detail, a.focus_hands),
-          ...(a.board ? { board: a.board } : {}),
-          ...(a.flop ? { flop: a.flop } : {}),
-          ...(a.turn ? { turn: a.turn } : {}),
-          ...(a.river ? { river: a.river } : {}),
-        };
-        const ans = await client.solve(body);
-        return ok(solveSummary(ans, client.lastQuota, a.focus_hands), focus(ans, a.focus_hands));
-      }),
+      run(async () =>
+        ok(`Node #${a.node_index} of ${a.solve_id.trim()}`, await req('GET', `/v1/solves/${encodeURIComponent(a.solve_id.trim())}/nodes/${a.node_index}`)),
+      ),
   );
 
   server.registerTool(
-    'list_charts',
+    'warm_spot',
     {
-      title: 'List the preflop charts',
-      description:
-        'List the preflop charts solve_chart_spot answers from: each chart\'s id, table size, stack depth, rake and open size, its seats, and the preflop lines that have stored flops (only those can go postflop). Needs no key and uses no quota.',
-      inputSchema: {},
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      title: 'Pre-Warm Solve Cache (Free)',
+      description: 'Pre-warm a /v1/solve payload in background cache (0 quota).',
+      inputSchema: { payload: z.record(z.string(), z.unknown()) },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    () =>
-      run(async () => {
-        const r = await client.charts();
-        return ok(chartsSummary(r.charts ?? []), r);
-      }),
+    (a) => run(async () => ok('Pre-warm queued.', await req('POST', '/v1/warm', a.payload))),
   );
 
   server.registerTool(
     'get_account',
     {
-      title: 'Show the API key\'s plan and usage',
-      description: 'Show the API key\'s tier, limits (per day, per minute, concurrency, batch size), and usage today and over the last 30 days. Uses no quota.',
+      title: 'Show API Key Plan & Usage',
+      description: 'Show tier, daily/minute limits, and usage (redacts webhook_secret). Uses no quota.',
       inputSchema: {},
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     () =>
       run(async () => {
-        const r = await client.account();
-        // never hand the webhook secret to the model
-        const { webhook_secret, ...rest } = r;
-        return ok(accountSummary(r), { ...rest, webhook_secret: webhook_secret ? '(set; not shown)' : null });
+        const acct = await req('GET', '/v1/account');
+        const { webhook_secret: _ws, ...safe } = acct;
+        return ok('Account plan & usage retrieved.', safe);
       }),
   );
 
   server.registerTool(
-    'create_batch',
+    'get_demo_spot',
     {
-      title: 'Queue many solves as a batch',
-      description:
-        'Queue many solves to be answered in the background, e.g. one spot across many boards. Each request is a /v1/solve body: custom ranges ' +
-        '{ "board", "pot_bb", "stack_bb", "ranges": { "oop", "ip" }, "bet_sizes"?, "raise_sizes"?, "line"?, "detail"?, "rake"? } or chart mode ' +
-        '{ "chart", "preflop"?, "board"?, "flop"?, "turn"?, "river"?, "detail"? } (same notation as solve_spot / solve_chart_spot). ' +
-        'Returns the batch id at once; follow it with get_batch and read answers with get_batch_results. Each item counts against the daily quota. ' +
-        'Use "detail": "summary" in each request unless you need per-hand strategies.',
-      inputSchema: {
-        requests: z.array(z.record(z.string(), z.unknown())).min(1).max(5000).describe('The solve bodies, in order (results keep these indexes).'),
-        webhook_url: z.string().url().optional().describe('Optional https URL (public host) to receive a signed POST when the batch ends.'),
-        metadata: z.record(z.string(), z.unknown()).optional().describe('Optional object (up to 4 KB) kept on the batch, e.g. { "study": "BTN vs BB single-raised pots" }.'),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      title: 'Get Demo Spot or Preset List (Free, No Key Required)',
+      description: 'Fetch cached example spots from /v1/demo. Omit preset to list available presets.',
+      inputSchema: { preset: z.string().optional() },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     (a) =>
       run(async () => {
-        const b = await client.batches.create({
-          requests: a.requests as unknown as SolveRequest[],
-          ...(a.webhook_url ? { webhook_url: a.webhook_url } : {}),
-          ...(a.metadata ? { metadata: a.metadata } : {}),
-        });
-        return ok(`${batchSummary(b)}\nPoll get_batch with id "${b.id}" until status is "completed", then call get_batch_results.`, b);
+        const qs = a.preset ? `?preset=${encodeURIComponent(a.preset.trim())}` : '';
+        const ans = await req('GET', `/v1/demo${qs}`, undefined, false);
+        if (Array.isArray(ans.presets)) {
+          const list = (ans.presets as Array<{ id?: string; title?: string }>).map((p) => `- ${p.id}: ${p.title}`).join('\n');
+          return ok(`Available demo presets:\n${list}`, ans);
+        }
+        return ok(summarizeSolve(ans), ans);
       }),
   );
 
   server.registerTool(
-    'get_batch',
+    'get_status',
     {
-      title: 'Show a batch\'s progress',
-      description:
-        'Show a batch\'s status (queued, running, waiting_for_quota, completed, cancelled) and how many items are done, failed and pending. "waiting_for_quota" means the key\'s daily quota is used; the batch resumes after 00:00 UTC.',
-      inputSchema: { id: z.string().describe('The batch id, "bat_…".') },
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      title: 'Get Solver API Status (No Key Required)',
+      description: 'Check operational status of api.anongto.com.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    (a) =>
-      run(async () => {
-        const b = await client.batches.get(a.id);
-        return ok(batchSummary(b), b);
-      }),
-  );
-
-  server.registerTool(
-    'get_batch_results',
-    {
-      title: 'Read a batch\'s answers',
-      description:
-        'Read a batch\'s answers, one page at a time, in request order: each item is done (with the solve answer), failed (with the error code and message) or still queued. ' +
-        'The summary has one line per item; the JSON has the full answers. Use offset/limit to page; next_offset is null on the last page.',
-      inputSchema: {
-        id: z.string().describe('The batch id, "bat_…".'),
-        offset: z.number().int().min(0).default(0).describe('The first item index to return. Default 0.'),
-        limit: z.number().int().min(1).max(500).default(50).describe('Items per page, up to 500. Default 50 (answers with per-hand detail are large).'),
-      },
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
-    (a) =>
-      run(async () => {
-        const p = await client.batches.resultsPage(a.id, { offset: a.offset, limit: a.limit });
-        const lines = [batchSummary(p.batch), ...p.results.map(resultLine)];
-        if (p.next_offset !== null) lines.push(`more: call again with offset ${p.next_offset}`);
-        return ok(lines.join('\n'), p);
-      }),
+    () => run(async () => ok('API status retrieved.', await req('GET', '/v1/status', undefined, false))),
   );
 
   return server;

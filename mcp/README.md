@@ -1,32 +1,10 @@
 # anongto-mcp
 
-An [MCP](https://modelcontextprotocol.io) server for the [AnonGTO Solver API](https://anongto.com/api/). It lets Claude, or any other MCP client, solve No-Limit Hold'em spots and get GTO strategies and EVs, in big blinds.
+MCP (Model Context Protocol) server for the **AnonGTO strict v1 Poker Solver API** (`https://api.anongto.com`).
 
-It runs on stdio with `npx anongto-mcp` (Node 18+) and reads your key from `ANONGTO_API_KEY`. Get a key at https://anongto.com/api/.
+> **Hosted Remote MCP (for ChatGPT & claude.ai web/mobile):** Instead of running a local stdio server, you can also connect directly over Streamable HTTP + OAuth 2.1 at `https://testing.rangebet.app/mcp` (staging) or `https://mcp.rangebet.app/mcp` / `https://mcp.anongto.com/mcp` (once promoted to production).
 
-## Tools
-
-| Tool | What it does |
-|---|---|
-| `solve_spot` | One postflop decision with your own ranges: `board`, `pot_bb`, `stack_bb`, `oop_range`, `ip_range`, plus optional `bet_sizes`, `raise_sizes`, `line`, `detail`, `rake` and `focus_hands` |
-| `solve_chart_spot` | One decision in a standard line, with both ranges taken from our preflop charts: `chart`, `preflop`, `board`, `flop`, `turn`, `river`, `detail`, `focus_hands` |
-| `list_charts` | The charts, their seats, and the preflop lines with stored flops (needs no key) |
-| `get_account` | The key's tier, limits and usage (the webhook secret is never shown to the model) |
-| `create_batch` | Queues many solve bodies to be answered in the background |
-| `get_batch` | Shows a batch's progress |
-| `get_batch_results` | Reads a batch's answers, one page at a time |
-
-Each tool returns a short text summary first, then the JSON. Solves default to `detail: "summary"` to keep the context small. Pass `focus_hands: ["AKs", "77"]` to get the strategy of just those hands.
-
-The tool descriptions teach the model the notation:
-- Ranges: `"AA, AKs, AQs:0.5, 22+, ATs+, 77-99, K9o-KQo, AhKh"`
-- Cards: `"Jh9s4d"`
-- Actions: `"check"`, `"bet 3.25"`, `"raise 11"` (a raise to 11 bb), `"call"`, `"fold"`, `"allin"`
-- Preflop: `"BTN raise 2.5"`
-
-## Claude Desktop
-
-Add this to `claude_desktop_config.json` (Settings > Developer > Edit Config):
+## Quick Start (Local stdio — Claude Desktop / Claude Code / Cursor)
 
 ```json
 {
@@ -34,49 +12,23 @@ Add this to `claude_desktop_config.json` (Settings > Developer > Edit Config):
     "anongto": {
       "command": "npx",
       "args": ["-y", "anongto-mcp"],
-      "env": { "ANONGTO_API_KEY": "agto_your_key" }
+      "env": {
+        "ANONGTO_API_KEY": "agto_your_key_here"
+      }
     }
   }
 }
 ```
 
-On Windows, if `npx` is not found, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "anongto-mcp"]`.
+Get a free API key at [anongto.com/api/](https://anongto.com/api/).
 
-## Claude Code
+## Tools (v0.2.0 — Strict Table-Only `/v1` Contract)
 
-```bash
-claude mcp add anongto --env ANONGTO_API_KEY=agto_your_key -- npx -y anongto-mcp
-```
-
-Or put this in a project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "anongto": { "command": "npx", "args": ["-y", "anongto-mcp"], "env": { "ANONGTO_API_KEY": "${ANONGTO_API_KEY}" } }
-  }
-}
-```
-
-Try asking: *"On Jh9s4d, BTN opened 2.5bb and BB called (100bb deep). What does BB do with KJs and 77 first to act?"* or *"Compare how often BTN c-bets on As7c2d, KhQh5s and 8c7c6d after a 2.5x open and a BB call."*
-
-## Environment
-
-| Variable | |
-|---|---|
-| `ANONGTO_API_KEY` | Your `agto_…` key. Required for everything but `list_charts` |
-| `ANONGTO_BASE_URL` | Optional, defaults to `https://api.anongto.com` |
-
-## Development
-
-The server uses the `anongto` TypeScript client from `../typescript`, which is bundled into `dist` at build time, so the published package depends only on `@modelcontextprotocol/sdk` and `zod`. Build the client first:
-
-```bash
-(cd ../typescript && npm install && npm run build)
-npm install
-npm test            # vitest: the tools over an in-memory MCP transport, mocked fetch
-npm run build       # dist/index.js (the bin) and dist/server.js (createServer for embedding)
-npx @modelcontextprotocol/inspector node dist/index.js   # try the tools by hand
-```
-
-The API is for study and analysis tools, not for use during play.
+- `solve_hand` — Solve NLH preflop (2–9 seats, unequal stacks, antes, 2bb straddles, rake), HU postflop (flop/turn/river), and 3-way flop from the deal.
+- `solve_ranges` — Solve custom postflop ranges for 2 or 3 players.
+- `get_solve_trace` — Retrieve the 24h decision trace for a `solve_id` (free).
+- `inspect_node` — Inspect `hand_classes` and `player_ranges` at a trace node index (free).
+- `warm_spot` — Pre-warm a `/v1/solve` spot in background cache (free).
+- `get_account` — Check API key tier, daily/minute limits, and usage (redacts `webhook_secret`).
+- `get_demo_spot` — Fetch cached demo presets or solved demo spots (no key required).
+- `get_status` — Check `api.anongto.com` operational status (no key required).
