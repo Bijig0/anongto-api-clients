@@ -208,22 +208,31 @@ class Client:
             nxt = page.get("next_offset")
             offset = nxt if isinstance(nxt, int) and nxt > offset else None
 
-    def wait_for_batch(self, batch_id: str, poll: float = 2.0, timeout: Optional[float] = None) -> Batch:
+    def wait_for_batch(self, batch_id: str, poll: Optional[float] = None, timeout: Optional[float] = None) -> Batch:
         """Poll a batch until it is ``completed`` or ``cancelled``, and return it.
 
         A batch whose key is out of quota waits (``waiting_for_quota``) until 00:00 UTC; set ``timeout`` (seconds) to
         stop waiting: :class:`TimeoutError` is raised when it passes.
         """
+        interval = 2.0 if poll is None else poll
+        delay = interval
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             batch = self.get_batch(batch_id)
             if batch["status"] in FINISHED:
                 return batch
-            if deadline is not None and time.monotonic() + poll > deadline:
+            remaining = float("inf") if deadline is None else deadline - time.monotonic()
+            if interval > remaining:
                 raise TimeoutError(
                     f"batch {batch_id} still {batch['status']} after {timeout}s ({batch['done']} done of {batch['total']})"
                 )
-            self._sleep(poll)
+            if poll is None and batch["status"] == "waiting_for_quota":
+                # Recheck at the daily reset even if we have reached the longest delay.
+                self._sleep(min(delay, remaining, 86400 - time.time() % 86400))
+                delay = min(60.0, delay * 2)
+            else:
+                delay = interval
+                self._sleep(interval)
 
     # ---- the transport ------------------------------------------------------------------------------------------
     def _headers(self, auth: bool) -> Dict[str, str]:

@@ -245,6 +245,15 @@ describe('batches', () => {
     expect(m.fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('backs off only during quota waits and resets on progress', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(3600000);
+    const paused = () => json(200, batch('waiting_for_quota'));
+    const m = mock(...Array.from({ length: 7 }, paused), json(200, batch('running')), paused(), json(200, batch('completed')));
+    const { c, sleeps } = client(m);
+    await c.batches.wait(BID);
+    expect(sleeps).toEqual([2000, 4000, 8000, 16000, 32000, 60000, 60000, 2000, 2000]);
+  });
+
   it('wait gives up after its timeout', async () => {
     const m = mock(json(200, batch('running')));
     const { c } = client(m);
