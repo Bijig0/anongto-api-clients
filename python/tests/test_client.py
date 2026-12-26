@@ -241,6 +241,16 @@ def test_wait_for_batch_polls(client: Client) -> None:
 
 
 @respx.mock
+def test_quota_backoff(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anongto._client.time.time", lambda: 3600)
+    bid = "bat_0123456789abcdef0123"
+    statuses = ["waiting_for_quota"] * 7 + ["running", "waiting_for_quota", "completed"]
+    respx.get(f"{BASE}/v1/batches/{bid}").mock(side_effect=[httpx.Response(200, json=batch(s)) for s in statuses])
+    client.wait_for_batch(bid)
+    assert client.sleeps == [2, 4, 8, 16, 32, 60, 60, 2, 2]  # type: ignore[attr-defined]
+
+
+@respx.mock
 def test_wait_for_batch_timeout() -> None:
     c = Client(api_key=KEY, base_url=BASE)
     bid = "bat_0123456789abcdef0123"

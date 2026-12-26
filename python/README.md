@@ -56,7 +56,7 @@ Ranges are text (`"AA, AKs, AQs:0.5, 22+, ATs+, 77-99, K9o-KQo, AhKh"`) or 1,326
 | `create_batch(requests, webhook_url=None, metadata=None)` | `POST /v1/batches` |
 | `get_batch(id)`, `list_batches()`, `cancel_batch(id)` | `GET /v1/batches/{id}`, `GET /v1/batches`, `POST /v1/batches/{id}/cancel` |
 | `batch_results(id)` | every page of `GET /v1/batches/{id}/results`, as an iterator |
-| `wait_for_batch(id, poll=2.0, timeout=None)` | polls until `completed` or `cancelled` |
+| `wait_for_batch(id, poll=None, timeout=None)` | polls every 2 seconds until completion or cancellation. During quota waits the interval doubles up to 60 seconds or the daily reset. Set `poll` for a fixed interval |
 
 Responses are plain dicts, typed as `TypedDict`s in `anongto.types`.
 

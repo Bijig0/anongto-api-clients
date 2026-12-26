@@ -57,7 +57,7 @@ export interface RequestOptions {
 }
 
 export interface WaitOptions extends RequestOptions {
-  /** Seconds between polls. Default 2. */
+  /** Fixed seconds between polls. Defaults to 2 with backoff during quota waits. */
   poll?: number;
   /** Seconds to wait at most; then an APITimeoutError. Default: no limit. */
   timeout?: number;
@@ -147,14 +147,24 @@ export class Batches {
    */
   async wait(id: string, opts: WaitOptions = {}): Promise<Batch> {
     const poll = (opts.poll ?? 2) * 1000;
+    let delay = poll;
     const deadline = opts.timeout === undefined ? null : Date.now() + opts.timeout * 1000;
     const reqOpts: RequestOptions = { signal: opts.signal, maxRetries: opts.maxRetries };
     for (;;) {
       const b = await this.get(id, reqOpts);
       if (FINISHED.has(b.status)) return b;
-      if (deadline !== null && Date.now() + poll > deadline)
+      const now = Date.now();
+      const remaining = deadline === null ? Infinity : deadline - now;
+      if (poll > remaining)
         throw new APITimeoutError(`batch ${id} still ${b.status} after ${opts.timeout}s (${b.done} done of ${b.total})`, { code: 'timeout' });
-      await this.client.sleep(poll, opts.signal);
+      if (opts.poll === undefined && b.status === 'waiting_for_quota') {
+        const untilReset = 86_400_000 - (now % 86_400_000);
+        await this.client.sleep(Math.min(delay, remaining, untilReset), opts.signal);
+        delay = Math.min(60_000, delay * 2);
+      } else {
+        delay = poll;
+        await this.client.sleep(poll, opts.signal);
+      }
     }
   }
 }
