@@ -24,6 +24,8 @@ import type {
   RotateKeyResponse,
   SolveRequest,
   SolveResponse,
+  StrictSolveRequest,
+  StrictSolveResponse,
   StatusResponse,
   WebhookSecretResponse,
 } from './types.js';
@@ -197,14 +199,18 @@ export class AnonGTO {
     this.batches = new Batches(this);
   }
 
-  /** POST /v1/solve: one decision. A body with `chart` is chart mode; any other is custom ranges. */
+  /** Send a strict v1 hand or custom text ranges. Semantic validation belongs to the provider. */
+  solveStrict(body: StrictSolveRequest, opts?: RequestOptions): Promise<StrictSolveResponse> {
+    return this.request<StrictSolveResponse>('POST', '/v1/solve', { body, ...opts });
+  }
+  /** @deprecated Legacy request and response types. Use solveStrict for the strict endpoint. */
   solve(body: ChartSolveRequest, opts?: RequestOptions): Promise<ChartSolveResponse>;
   solve(body: CustomSolveRequest, opts?: RequestOptions): Promise<CustomSolveResponse>;
   solve(body: SolveRequest, opts?: RequestOptions): Promise<SolveResponse>;
   solve(body: SolveRequest, opts?: RequestOptions): Promise<SolveResponse> {
     return this.request<SolveResponse>('POST', '/v1/solve', { body, ...opts });
   }
-  /** GET /v1/charts (no key): the charts chart mode answers from, and their lines with stored flops. */
+  /** @deprecated Legacy endpoint. The public strict hand API chooses a chart from the table. */
   charts(opts?: RequestOptions): Promise<ChartsResponse> {
     return this.request<ChartsResponse>('GET', '/v1/charts', { ...opts, auth: false });
   }
@@ -256,7 +262,11 @@ export class AnonGTO {
       headers['content-type'] = 'application/json';
     }
 
-    const maxRetries = Math.max(0, o.maxRetries ?? this.maxRetries);
+    // A gateway error can arrive after a batch or a rotation has already committed.
+    // Keep the established solve retry policy. New write routes default to a single attempt.
+    const replay = method === 'GET' || path === '/v1/solve' ||
+      /^\/v1\/batches\/bat_[a-f0-9]{20}\/cancel$/.test(path);
+    const maxRetries = replay ? Math.max(0, o.maxRetries ?? this.maxRetries) : 0;
     const timeout = o.timeout ?? this.timeout;
     for (let attempt = 0; ; attempt++) {
       const ctl = new AbortController();

@@ -272,3 +272,112 @@ class WebhookEvent(TypedDict):
     type: Literal["batch.completed", "batch.cancelled"]
     created_at: str
     data: WebhookEventData
+
+
+# Strict v1 starter types. The provider validates poker semantics.
+class StrictTable(TypedDict):
+    seats: int
+    stack_bb: float
+    rake: Optional[Rake]
+
+
+class _Pre(TypedDict):
+    seat: str
+    type: Literal["check", "call", "fold", "all_in"]
+
+
+class _Raise(TypedDict):
+    seat: str
+    type: Literal["raise"]
+    to_bb: float
+
+
+class _Post(TypedDict):
+    type: Literal["check", "call", "fold", "all_in"]
+
+
+class _Price(TypedDict):
+    type: Literal["bet", "raise"]
+    to_bb: float
+
+
+class _Flop(TypedDict):
+    cards: List[str]
+    actions: List[Union[_Post, _Price]]
+
+
+class _SingleCard(TypedDict):
+    card: str
+    actions: List[Union[_Post, _Price]]
+
+
+class _Deal(TypedDict):
+    preflop: List[Union[_Pre, _Raise]]
+
+
+class StrictStreets(_Deal, total=False):
+    flop: _Flop
+    turn: _SingleCard
+    river: _SingleCard
+
+
+class _Include(TypedDict, total=False):
+    hand_classes: bool
+    combos: bool
+    hole_cards: List[str]
+
+
+class _Options(TypedDict, total=False):
+    include: _Include
+
+
+class StrictHandRequest(_Options):
+    table: StrictTable
+    streets: StrictStreets
+
+
+class _TextRange(TypedDict):
+    text: str
+
+
+class _Player(TypedDict):
+    seat: str
+    stack_bb: float
+    range: _TextRange
+
+
+class _PlayerInputs(_Options):
+    players: List[_Player]
+    board: List[str]
+    pot_bb: float
+
+
+class StrictRangesRequest(_PlayerInputs, total=False):
+    actions: List[Union[_Post, _Price]]
+
+
+StrictSolveRequest = Union[StrictHandRequest, StrictRangesRequest]
+
+
+class _Decision(TypedDict):
+    label: str
+    type: Literal["fold", "check", "call", "bet", "raise", "all_in"]
+    frequency: float
+
+
+class StrictDecision(_Decision, total=False):
+    to_bb: float
+    ev_bb: Optional[float]
+
+
+class _StrictAnswer(TypedDict):
+    id: str
+    street: Street
+    to_act: str
+    pot_bb: float
+    to_call_bb: float
+    actions: List[StrictDecision]
+
+
+class StrictSolveResponse(_StrictAnswer, total=False):
+    board: List[str]

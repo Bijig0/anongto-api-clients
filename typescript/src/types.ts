@@ -232,3 +232,49 @@ export interface QuotaInfo {
   totalRemaining: number | null;
   serverTiming: string | null;
 }
+
+// Strict v1 starter types. Keep the legacy types available for callers on older services.
+type CheckOrCall = { type: 'check' | 'call' | 'fold' | 'all_in'; to_bb?: never };
+type Pre = { seat: string } & (CheckOrCall | { type: 'raise'; to_bb: number });
+type Post = CheckOrCall | { type: 'bet' | 'raise'; to_bb: number };
+type SingleCard = { card: string; actions: Post[] };
+type TextPlayer = { seat: string; stack_bb: number; range: { text: string } };
+type StrictOptions = { include?: { hand_classes?: boolean; combos?: boolean; hole_cards?: [string, string] } };
+
+export interface StrictHandRequest extends StrictOptions {
+  table: { seats: number; stack_bb: number; rake: null | { pct: number; cap_bb: number } };
+  streets: {
+    preflop: Pre[];
+    flop?: { cards: [string, string, string]; actions: Post[] };
+    turn?: SingleCard;
+    river?: SingleCard;
+  };
+  players?: never;
+  board?: never;
+  pot_bb?: never;
+}
+export interface StrictRangesRequest extends StrictOptions {
+  board: string[];
+  pot_bb: number;
+  players: [TextPlayer, TextPlayer] | [TextPlayer, TextPlayer, TextPlayer];
+  actions?: Post[];
+  table?: never;
+  streets?: never;
+}
+export type StrictSolveRequest = StrictHandRequest | StrictRangesRequest;
+export interface StrictSolveResponse {
+  id: string;
+  street: Street;
+  board?: string[];
+  to_act: string;
+  pot_bb: number;
+  to_call_bb: number;
+  actions: {
+    label: string;
+    type: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'all_in';
+    to_bb?: number;
+    frequency: number;
+    ev_bb?: number | null;
+  }[];
+  [extra: string]: unknown;
+}

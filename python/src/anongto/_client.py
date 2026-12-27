@@ -29,6 +29,8 @@ from .types import (
     RotateKeyResponse,
     SolveRequest,
     SolveResponse,
+    StrictSolveRequest,
+    StrictSolveResponse,
     StatusResponse,
     WebhookSecretResponse,
 )
@@ -121,19 +123,17 @@ class Client:
         return f"Client(base_url={self.base_url!r}, api_key={'set' if self.api_key else None})"
 
     # ---- the endpoints ------------------------------------------------------------------------------------------
+    def solve_strict(self, body: StrictSolveRequest) -> StrictSolveResponse:
+        """Send a strict v1 hand or custom text ranges. The provider validates the request."""
+        return cast(StrictSolveResponse, self._request("POST", "/v1/solve", json=dict(body)))
+
     def solve(self, body: Optional[Union[SolveRequest, Mapping[str, Any]]] = None, **fields: Any) -> SolveResponse:
-        """``POST /v1/solve``: one decision. A body with ``chart`` is chart mode; any other is custom ranges.
-
-        Pass the body as a dict, as keyword arguments, or both (keywords win)::
-
-            client.solve(board="Jh9s4d", pot_bb=5.5, stack_bb=97.5, ranges={"oop": "22+", "ip": "22+, A2s+"})
-            client.solve({"chart": "6m-nl500-o2_5-d100", "preflop": ["BTN raise 2.5", "BB call"], "board": "Jh9s4d"})
-        """
+        """Legacy transport with the original response type. Use solve_strict for strict v1."""
         payload: Dict[str, Any] = {**(dict(body) if body else {}), **fields}
         return cast(SolveResponse, self._request("POST", "/v1/solve", json=payload))
 
     def charts(self) -> ChartsResponse:
-        """``GET /v1/charts`` (no key): the charts chart mode answers from, and their lines with stored flops."""
+        """Legacy endpoint. Strict v1 hands select a chart from the table."""
         return cast(ChartsResponse, self._request("GET", "/v1/charts", auth=False))
 
     def demo(self, preset: Optional[str] = None, detail: Optional[Detail] = None) -> Dict[str, Any]:
@@ -286,6 +286,11 @@ class Client:
                 return body
 
             err = error_for(r.status_code, body, r.headers)
+            # A gateway error can arrive after a batch or a rotation has already committed.
+            # Preserve the existing solve policy. New writes default to a single attempt.
+            cancel = path.startswith("/v1/batches/") and path.endswith("/cancel")
+            if method != "GET" and path != "/v1/solve" and not cancel:
+                raise err
             wait = self._retry_wait(err, attempt)
             if wait is None:
                 raise err

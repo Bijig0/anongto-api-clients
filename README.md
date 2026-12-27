@@ -11,17 +11,38 @@ Client libraries and an MCP server for the [AnonGTO Solver API](https://develope
 
 All three read the key from `ANONGTO_API_KEY`, and the optional base URL from `ANONGTO_BASE_URL`.
 
+Use a server-side environment with `ANONGTO_API_KEY` configured. Each example sends a real request when executed and can use quota. The new typed entry points cover the common table and text-range cases on strict v1. See the [public contract](https://developers.anongto.com/openapi.json) for field constraints. The server selects the chart from the table. Include all preflop actions in order, including folds.
+
 ```python
 from anongto import Client
-print(Client().solve(board="Jh9s4d", pot_bb=5.5, stack_bb=97.5, ranges={"oop": "22-99, A2s+", "ip": "22+, A2s+, KTo+"})["actions"])
+
+with Client() as client:
+    answer = client.solve_strict({
+        "board": ["Jh", "9s", "4d"],
+        "pot_bb": 5.5,
+        "players": [
+          {"seat": "BB", "stack_bb": 97.5, "range": {"text": "22-99, A2s+"}},
+          {"seat": "BTN", "stack_bb": 97.5, "range": {"text": "22+, A2s+, KTo+"}}
+        ]
+      })
+    for action in answer["actions"]:
+        print(action["label"], action["frequency"])
 ```
 
 ```ts
 import { AnonGTO } from 'anongto';
-console.log((await new AnonGTO().solve({ chart: '6m-nl500-o2_5-d100', preflop: ['BTN raise 2.5', 'BB call'], board: 'Jh9s4d' })).actions);
+
+const client = new AnonGTO();
+const answer = await client.solveStrict({
+    "table": {"seats": 2, "stack_bb": 40, "rake": null},
+    "streets": {"preflop": [{"seat": "SB", "type": "raise", "to_bb": 2}]}
+  });
+for (const action of answer.actions) console.log(action.label, action.frequency);
 ```
 
-## Examples
+**Migration.** The old `solve` types and `charts()` method remain available for legacy servers. Strict v1 rejects the old chart and custom-range bodies. Never infer missing seats, action order or folds. Read action names from `label` and pass board cards as an array. The batch helpers and live smoke scripts still target the legacy contract. Keep them out of strict v1 release checks until migrated.
+
+## Historical examples for older servers
 
 - [`examples/python/analyse_spot.py`](examples/python/analyse_spot.py): the BB against a BTN open on Jh9s4d, first to act and then facing a c-bet, hand by hand.
 - [`examples/typescript/preflop-trainer.ts`](examples/typescript/preflop-trainer.ts): a quiz. It deals a random hand in a random 6-max spot (chart mode), asks for your play, and grades it against the chart.
@@ -45,7 +66,7 @@ cd mcp
 npm install && npm test && npm run typecheck && npm run build      # vitest over an in-memory MCP transport
 ```
 
-Live smoke tests against a running server (they make real solves and count against the key's quota):
+Legacy smoke tests are for a matching legacy service only. They consume quota.
 
 ```bash
 export ANONGTO_BASE_URL=http://127.0.0.1:28001 ANONGTO_API_KEY=agto_...

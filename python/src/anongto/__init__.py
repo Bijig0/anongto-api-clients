@@ -2,8 +2,8 @@
 
     from anongto import Client
     client = Client()  # reads ANONGTO_API_KEY
-    answer = client.solve(board="Jh9s4d", pot_bb=5.5, stack_bb=97.5,
-                          ranges={"oop": "22-99, A2s+, K9s+", "ip": "22+, A2s+, KTo+"})
+    answer = client.solve_strict({"table": {"seats": 2, "stack_bb": 40, "rake": None},
+                                  "streets": {"preflop": []}})
 """
 
 from . import types, webhooks

@@ -10,46 +10,28 @@ Zero runtime dependencies. ESM and CommonJS, full TypeScript types. It uses the 
 
 ## Quick start
 
+Use a server-side environment with `ANONGTO_API_KEY` configured. Each example sends a real request when executed and can use quota. The new typed entry points cover the common table and text-range cases on strict v1. See the [public contract](https://developers.anongto.com/openapi.json) for field constraints. The server selects the chart from the table. Include all preflop actions in order, including folds.
+
 ```ts
 import { AnonGTO } from 'anongto';
 
-const client = new AnonGTO(); // reads process.env.ANONGTO_API_KEY; create one and reuse it
-
-// custom ranges: your own ranges, pot, stack and sizes for one postflop street
-const answer = await client.solve({
-  board: 'Jh9s4d',
-  pot_bb: 5.5,
-  stack_bb: 97.5,
-  ranges: { oop: '22-99, A2s-A9s, K9s+, QTs+', ip: '22+, A2s+, K2s+, ATo+' },
-  bet_sizes: ['33%', '75%'],
-  line: ['check'], // this street's actions so far, out of position first
-  detail: 'classes',
-});
-console.log(answer.to_act, answer.ev_bb);
-for (const a of answer.actions) console.log(a.action, a.frequency, a.ev_bb);
-console.log(answer.hands?.['AKs']?.strategy);
-console.log(client.lastQuota); // { limit: 2000, remaining: 1987, ... }
-
-// chart mode: name one of our preflop charts and the actions so far
-const spot = await client.solve({
-  chart: '6m-nl500-o2_5-d100',
-  preflop: ['BTN raise 2.5', 'BB call'],
-  board: 'Jh9s4d2c',
-  flop: ['check', 'bet 1.28', 'call'],
-});
-console.log(spot.source, spot.positions); // typed as ChartSolveResponse
+const client = new AnonGTO();
+const answer = await client.solveStrict({
+    "table": {"seats": 2, "stack_bb": 40, "rake": null},
+    "streets": {"preflop": [{"seat": "SB", "type": "raise", "to_bb": 2}]}
+  });
+for (const action of answer.actions) console.log(action.label, action.frequency);
 ```
 
-`solve` takes a discriminated union: a body with `chart` is a `ChartSolveRequest` (and returns a `ChartSolveResponse`), any other is a `CustomSolveRequest`. Field names are the API's own (snake_case). The full reference is at https://anongto.com/api/docs/.
+**Migration.** The old `solve` types and `charts()` method remain available for legacy servers. Strict v1 rejects the old chart and custom-range bodies. Never infer missing seats, action order or folds. Read action names from `label` and pass board cards as an array. The batch helpers and live smoke scripts still target the legacy contract. Keep them out of strict v1 release checks until migrated.
 
-CommonJS: `const { AnonGTO } = require('anongto');`
-
-## Every method
+## Methods
 
 | Method | Endpoint |
 |---|---|
+| `solveStrict(body)` | `POST /v1/solve` (strict v1) |
 | `solve(body)` | `POST /v1/solve` |
-| `charts()` | `GET /v1/charts` (no key) |
+| `charts()` | Legacy server only |
 | `demo({ preset?, detail? })` | `GET /v1/demo` (no key) |
 | `status()` | `GET /v1/status` (no key) |
 | `account()` | `GET /v1/account` |
@@ -63,7 +45,7 @@ CommonJS: `const { AnonGTO } = require('anongto');`
 
 Every method takes a last `{ signal?, timeout?, maxRetries? }` argument.
 
-## Batches
+## Batches on legacy servers
 
 ```ts
 const batch = await client.batches.create({
@@ -106,7 +88,7 @@ if (event.type === 'batch.completed') console.log(event.data.batch.id);
 
 All extend `AnonGTOError` with `.status`, `.code` (typed as the `ErrorCode` union), `.message` (the API's message), `.headers`, `.requestId` and `.body`.
 
-The client retries (`maxRetries: 2` by default) only on 429 `rate_limited` (after `Retry-After`), 503 `busy` and 504. It never retries `quota_exceeded`.
+Batch creation, key rotation and webhook secret rotation make one attempt. After an ambiguous timeout, reconcile the existing state before trying again. For reads, solves and batch cancellation, the client retries (`maxRetries: 2` by default) only on 429 `rate_limited` (after `Retry-After`), 503 `busy` and 504. It never retries `quota_exceeded`.
 
 ## Options
 

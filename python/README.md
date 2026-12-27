@@ -10,44 +10,33 @@ Python 3.9+, one dependency (`httpx`). Get a key at https://anongto.com/api/ and
 
 ## Quick start
 
+Use a server-side environment with `ANONGTO_API_KEY` configured. Each example sends a real request when executed and can use quota. The new typed entry points cover the common table and text-range cases on strict v1. See the [public contract](https://developers.anongto.com/openapi.json) for field constraints. The server selects the chart from the table. Include all preflop actions in order, including folds.
+
 ```python
 from anongto import Client
 
-client = Client()  # reads ANONGTO_API_KEY; reuse one client (keep-alive, gzip)
-
-# custom ranges: your own ranges, pot, stack and sizes for one postflop street
-answer = client.solve(
-    board="Jh9s4d",
-    pot_bb=5.5,
-    stack_bb=97.5,
-    ranges={"oop": "22-99, A2s-A9s, K9s+, QTs+", "ip": "22+, A2s+, K2s+, ATo+"},
-    bet_sizes=["33%", "75%"],
-    line=["check"],          # this street's actions so far, out of position first
-    detail="classes",        # "summary" | "classes" (default) | "combos"
-)
-print(answer["to_act"], "to act, EV", answer["ev_bb"])
-for a in answer["actions"]:
-    print(f'{a["action"]:>12}  {a["frequency"]:.1%}  EV {a["ev_bb"]}')
-print(answer["hands"]["AKs"]["strategy"])
-print(client.last_quota)     # QuotaInfo(limit=2000, remaining=1987, ...)
-
-# chart mode: one of our preflop charts and the actions so far
-spot = client.solve({
-    "chart": "6m-nl500-o2_5-d100",
-    "preflop": ["BTN raise 2.5", "BB call"],
-    "board": "Jh9s4d2c",
-    "flop": ["check", "bet 1.28", "call"],
-})
+with Client() as client:
+    answer = client.solve_strict({
+        "board": ["Jh", "9s", "4d"],
+        "pot_bb": 5.5,
+        "players": [
+          {"seat": "BB", "stack_bb": 97.5, "range": {"text": "22-99, A2s+"}},
+          {"seat": "BTN", "stack_bb": 97.5, "range": {"text": "22+, A2s+, KTo+"}}
+        ]
+      })
+    for action in answer["actions"]:
+        print(action["label"], action["frequency"])
 ```
 
-Ranges are text (`"AA, AKs, AQs:0.5, 22+, ATs+, 77-99, K9o-KQo, AhKh"`) or 1,326 weights. Actions are `"check"`, `"call"`, `"fold"`, `"allin"`, `"bet 3.25"` (a bet of 3.25 bb), `"raise 11"` (a raise to 11 bb on this street). The full reference is at https://anongto.com/api/docs/.
+**Migration.** The old `solve` types and `charts()` method remain available for legacy servers. Strict v1 rejects the old chart and custom-range bodies. Never infer missing seats, action order or folds. Read action names from `label` and pass board cards as an array. The batch helpers and live smoke scripts still target the legacy contract. Keep them out of strict v1 release checks until migrated.
 
-## Every method
+## Methods
 
 | Method | Endpoint |
 |---|---|
+| `solve_strict(body)` | `POST /v1/solve` (strict v1) |
 | `solve(body=None, **fields)` | `POST /v1/solve` |
-| `charts()` | `GET /v1/charts` (no key) |
+| `charts()` | Legacy server only |
 | `demo(preset=None, detail=None)` | `GET /v1/demo` (no key) |
 | `status()` | `GET /v1/status` (no key) |
 | `account()` | `GET /v1/account` |
@@ -60,7 +49,7 @@ Ranges are text (`"AA, AKs, AQs:0.5, 22+, ATs+, 77-99, K9o-KQo, AhKh"`) or 1,326
 
 Responses are plain dicts, typed as `TypedDict`s in `anongto.types`.
 
-## Batches
+## Batches on legacy servers
 
 ```python
 batch = client.create_batch(
@@ -105,7 +94,7 @@ if event["type"] == "batch.completed":
 
 All are `AnonGTOError`s with `.status`, `.code`, `.message`, `.headers`, `.request_id` and `.body`.
 
-The client retries (`max_retries=2` by default) only on 429 `rate_limited` (after `Retry-After`), 503 `busy` and 504. It never retries `quota_exceeded`: that waits for 00:00 UTC.
+Batch creation, key rotation and webhook secret rotation make one attempt. After an ambiguous timeout, reconcile the existing state before trying again. For reads, solves and batch cancellation, the client retries (`max_retries=2` by default) only on 429 `rate_limited` (after `Retry-After`), 503 `busy` and 504. It never retries `quota_exceeded`: that waits for 00:00 UTC.
 
 ```python
 from anongto import Client, RateLimitError

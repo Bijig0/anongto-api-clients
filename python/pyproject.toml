@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anongto"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python client for the AnonGTO Solver API: GTO poker strategies from preflop to river."
 readme = "README.md"
 requires-python = ">=3.9"

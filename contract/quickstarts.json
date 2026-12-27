@@ -1,0 +1,14 @@
+{
+  "hand": {
+    "table": {"seats": 2, "stack_bb": 40, "rake": null},
+    "streets": {"preflop": [{"seat": "SB", "type": "raise", "to_bb": 2}]}
+  },
+  "ranges": {
+    "board": ["Jh", "9s", "4d"],
+    "pot_bb": 5.5,
+    "players": [
+      {"seat": "BB", "stack_bb": 97.5, "range": {"text": "22-99, A2s+"}},
+      {"seat": "BTN", "stack_bb": 97.5, "range": {"text": "22+, A2s+, KTo+"}}
+    ]
+  }
+}
